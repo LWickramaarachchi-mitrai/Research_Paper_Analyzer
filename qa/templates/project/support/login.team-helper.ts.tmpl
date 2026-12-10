@@ -1,0 +1,38 @@
+/**
+ * Login adapter: the one way tests and the agents' seeds log in. Written by qa-setup; don't edit by hand.
+ * Style "team-helper": it calls the team's own login helper, inside a "Log in as <role>" step,
+ * so the evidence masker always finds the typed values.
+ */
+import fs from 'fs'
+import path from 'path'
+import { test, type Page } from '@playwright/test'
+import { {{qa:helperExport}} } from '{{qa:helperImport}}'
+{{qa:helperExtraImports}}import { harnessRoot } from './harness'
+
+/** The role aliases this project logs in as. */
+export const ROLES = [{{qa:roleList}}] as const
+export type Role = (typeof ROLES)[number]
+
+export async function loginAs(page: Page, role: Role): Promise<void> {
+  await test.step(`Log in as ${role}`, async () => {
+    {{qa:helperCall}}
+  })
+}
+
+/** Every login value, so reports and logs can mask them. Read from the credentials source. */
+export function allSecrets(): string[] {
+  const file = path.join(harnessRoot(), '{{qa:credentialsPath}}')
+  try {
+    const text = fs.readFileSync(file, 'utf8')
+    const out: string[] = []
+    for (const m of text.matchAll(/([A-Za-z_$][\w$]*)\s*[:=]\s*(['"`])((?:(?!\2)[^\\]|\\.)*)\2/g)) {
+      // Passwords always; a username only when it looks unique, so plain words like "reviewer" stay readable.
+      const secret = /pass|pwd|secret|token|api[-_]?key/i.test(m[1])
+      const uniqueUser = /user|login|email|account/i.test(m[1]) && /[@\d]|[^A-Za-z0-9_ -]/.test(m[3])
+      if ((secret || uniqueUser) && m[3].length >= 4) out.push(m[3])
+    }
+    return out
+  } catch {
+    return []
+  }
+}

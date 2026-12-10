@@ -1,0 +1,78 @@
+import {
+  test as playwrightTest,
+  type Page,
+  type TestInfo,
+} from '@playwright/test'
+import {
+  captureStep,
+  runWithStepScreenshotState,
+} from './screenshotHelper'
+
+const pagesByTest = new Map<string, Page>()
+const stepNumbersByTest = new Map<string, number>()
+
+const screenshotTest = playwrightTest.extend({
+  page: async ({ page }, use, testInfo) => {
+    pagesByTest.set(testInfo.testId, page)
+    stepNumbersByTest.set(testInfo.testId, 0)
+    try {
+      await use(page)
+    } finally {
+      pagesByTest.delete(testInfo.testId)
+      stepNumbersByTest.delete(testInfo.testId)
+    }
+  },
+})
+
+const originalStep = screenshotTest.step.bind(screenshotTest)
+
+const stepWithScreenshot = (async (
+  title: string,
+  body: (...args: any[]) => any,
+  options?: any,
+) => {
+  let testInfo: TestInfo
+  try {
+    testInfo = screenshotTest.info()
+  } catch {
+    return originalStep(title, body, options)
+  }
+
+  const stepNumber = (stepNumbersByTest.get(testInfo.testId) || 0) + 1
+  stepNumbersByTest.set(testInfo.testId, stepNumber)
+  const stepDescription = title
+    .replace(/^\s*(?:step\s*)?\d+(?:\.\d+)*(?:\s*[-:.)]\s*)/i, '')
+    .trim()
+  const numberedTitle = `${String(stepNumber).padStart(2, '0')} - ${stepDescription || title}`
+
+  return originalStep(
+    numberedTitle,
+    async (stepInfo) =>
+      runWithStepScreenshotState(async (screenshotState) => {
+        try {
+          return await body(stepInfo)
+        } finally {
+          const page = pagesByTest.get(testInfo.testId)
+          if (page && !page.isClosed() && !screenshotState.captured) {
+            try {
+              await captureStep(page, testInfo, `Step ${String(stepNumber).padStart(2, '0')} - ${stepDescription || title}`)
+            } catch (error) {
+              console.warn(
+                `Unable to capture screenshot for step "${numberedTitle}":`,
+                error,
+              )
+            }
+          }
+        }
+      }),
+    options,
+  )
+}) as typeof screenshotTest.step
+
+// Replace `step` on this test object directly instead of wrapping it in a Proxy. A Proxy's
+// call trap made Playwright record every test's location as this file (line 81), so reports,
+// `file:line` runs and the MCP test tools could not find the real spec. Now each test keeps the
+// location of its spec file. `originalStep` above still holds Playwright's own step.
+;(screenshotTest as unknown as { step: typeof screenshotTest.step }).step = stepWithScreenshot
+
+export const test = screenshotTest

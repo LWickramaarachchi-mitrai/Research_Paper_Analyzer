@@ -1,0 +1,392 @@
+import fs from 'fs';
+import path from 'path';
+import PDFDocument from 'pdfkit';
+import { harnessRoot, projectSettings, tcIdOf } from '../harness';
+
+interface AllureAttachment {
+  name?: string;
+  source: string;
+  type: string;
+}
+
+interface AllureStep {
+  name: string;
+  status?: string;
+  statusDetails?: {
+    message?: string;
+    trace?: string;
+  };
+  attachments?: AllureAttachment[];
+  steps?: AllureStep[];
+}
+
+interface AllureResult extends AllureStep {
+  start?: number;
+  stop?: number;
+}
+
+export async function generatePdfReports(
+  allureResultsDir: string,
+  outputDir: string,
+): Promise<void> {
+  if (!fs.existsSync(allureResultsDir)) {
+    console.log('[PDF] allure-results folder not found.');
+    return;
+  }
+
+  fs.mkdirSync(outputDir, { recursive: true });
+
+  const resultFiles = fs
+    .readdirSync(allureResultsDir)
+    .filter(file => file.endsWith('-result.json'));
+  const usedNames = new Set<string>();
+  // Optional details header (TC ID, scenario, environment, app version, roles, browser, run).
+  // On by default. QA_PDF_DETAILS=0 switches it off.
+  const details = process.env.QA_PDF_DETAILS === '0' ? null : loadRunDetails(allureResultsDir);
+  const evidenceTitle = projectSettings().app?.evidenceTitle || 'Test evidence';
+
+  if (!resultFiles.length) {
+    console.log('[PDF] No allure result files found.');
+    return;
+  }
+
+  for (const file of resultFiles) {
+    try {
+      const resultPath = path.join(allureResultsDir, file);
+      const result: AllureResult = JSON.parse(
+        fs.readFileSync(resultPath, 'utf8'),
+      );
+
+      const tcIdForName = tcIdOf(result.name);
+      const plainName = result.name.replace(tcIdForName ? new RegExp(`@?${tcIdForName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) : /^$/, ' ').replace(/(^|\s)@[\w-]+/g, ' ').replace(/^[\s\-–—|:]+|[\s\-–—|:]+$/g, '').trim();
+      const testTitle = (plainName || result.name)
+        .replace(/[<>:"/\\|?*]/g, '_')
+        .replace(/\s+/g, '_')
+        .slice(0, 150) || 'Test_Case';
+      const baseName = tcIdForName ? `${tcIdForName}_${testTitle}` : testTitle;
+      let safeFileName = baseName;
+      let suffix = 2;
+      while (usedNames.has(safeFileName.toLowerCase())) {
+        safeFileName = `${baseName}_${suffix++}`;
+      }
+      usedNames.add(safeFileName.toLowerCase());
+
+      const pdfFilePath = path.join(outputDir, `${safeFileName}.pdf`);
+      const doc = new PDFDocument({ size: 'A4', margin: 40 });
+      const stream = fs.createWriteStream(pdfFilePath);
+      doc.pipe(stream);
+
+      const testCaseName =
+        result.name.split(' - ').pop()?.trim() || result.name;
+
+      doc.fontSize(20)
+        .fillColor('#003366')
+        .text(evidenceTitle, { align: 'center' });
+      doc.moveDown();
+
+      doc.fontSize(16).fillColor('black').text(testCaseName);
+      doc.moveDown(0.5);
+
+      doc.fontSize(11);
+      doc.text(`Status : ${result.status?.toUpperCase() ?? ''}`);
+      if (result.start && result.stop) {
+        const durationSec = ((result.stop - result.start) / 1000).toFixed(2);
+        doc.text(`Duration : ${durationSec} seconds`);
+      }
+      doc.text(`Generated : ${new Date().toLocaleString()}`);
+      if (details) {
+        for (const [label, value] of detailLines(details, result.name)) {
+          doc.text(`${label} : ${value}`);
+        }
+      }
+      doc.moveDown();
+
+      doc.moveTo(40, doc.y).lineTo(550, doc.y).stroke();
+      doc.moveDown();
+
+      doc.fontSize(14)
+        .fillColor('#003366')
+        .text('Test Steps');
+      doc.moveDown();
+
+      const seenAttachments = new Set<string>();
+      const hasFailed = result.status === 'failed' || result.status === 'broken';
+      const failureScreenshots = hasFailed ? getFailureScreenshots(result) : [];
+      const failureSources = new Set(
+        failureScreenshots.map(attachment => attachment.source),
+      );
+      addStepsRecursively(
+        doc,
+        result.steps ?? [],
+        allureResultsDir,
+        seenAttachments,
+        failureSources,
+      );
+
+      if (hasFailed) {
+        addFailureDetails(doc, result, allureResultsDir, failureScreenshots);
+      }
+
+      checkPage(doc, 80);
+      
+      const messageColor = result.status === 'passed' ? '#FF8800' : hasFailed ? 'red' : 'black';
+      const messageText = result.status === 'passed'
+        ? `${testCaseName} test case passed successfully.`
+        : hasFailed
+          ? `${testCaseName} test case failed (${result.status}).`
+          : `${testCaseName} test case status: ${result.status ?? 'unknown'}.`;
+      
+      const currentY = doc.y;
+      
+      
+      doc.fontSize(12).fillColor(messageColor).text(messageText, { align: 'left' });
+      
+      const endY = doc.y;
+      
+      doc.strokeColor('black');
+
+      await new Promise<void>((resolve, reject) => {
+        stream.once('finish', () => {
+          console.log(`[PDF] Generated: ${pdfFilePath}`);
+          resolve();
+        });
+        stream.once('error', reject);
+        doc.end();
+      });
+    } catch (error) {
+      console.error(`[PDF] Failed for file ${file}`, error);
+    }
+  }
+}
+
+function addStepsRecursively(
+  doc: PDFKit.PDFDocument,
+  steps: AllureStep[],
+  allureResultsDir: string,
+  seenAttachments: Set<string>,
+  failureSources: Set<string>,
+): void {
+  for (const step of steps) {
+    for (const attachment of step.attachments ?? []) {
+      if (
+        attachment.type !== 'image/png' ||
+        /^(screenshot|video|trace)$/i.test(attachment.name?.trim() ?? '') ||
+        /^(screenshot|video|trace)$/i.test(step.name.trim()) ||
+        failureSources.has(attachment.source) ||
+        seenAttachments.has(attachment.source)
+      ) {
+        continue;
+      }
+      addScreenshot(
+        doc,
+        attachment,
+        attachment.name?.trim() || step.name.trim(),
+        allureResultsDir,
+      );
+      seenAttachments.add(attachment.source);
+    }
+
+    if (step.steps?.length) {
+      addStepsRecursively(
+        doc, step.steps, allureResultsDir, seenAttachments, failureSources,
+      );
+    }
+  }
+}
+
+function addScreenshot(
+  doc: PDFKit.PDFDocument,
+  attachment: AllureAttachment,
+  label: string,
+  allureResultsDir: string,
+): void {
+  const imagePath = path.join(allureResultsDir, attachment.source);
+  if (!fs.existsSync(imagePath)) {
+    console.warn(`[PDF] Screenshot attachment not found: ${imagePath}`);
+    checkPage(doc, 60);
+    doc.fontSize(11).fillColor('red').text(`${label}: screenshot file unavailable.`);
+    doc.moveDown();
+    return;
+  }
+
+  doc.fontSize(12);
+  const headingHeight = doc.heightOfString(label, { width: 515 });
+  checkPage(doc, headingHeight + 350);
+  doc.moveDown(0.8);
+  doc.fillColor('black').text(label, { underline: false });
+  doc.moveDown(1);
+  doc.image(imagePath, { fit: [515, 330], align: 'center' });
+  doc.moveDown(1.5);
+}
+
+function getAllAttachments(step: AllureStep): AllureAttachment[] {
+  const attachments = [...(step.attachments ?? [])];
+  for (const child of step.steps ?? []) {
+    attachments.push(...getAllAttachments(child));
+  }
+  return attachments;
+}
+
+function getFailureScreenshots(result: AllureResult): AllureAttachment[] {
+  const screenshots = new Map<string, AllureAttachment>();
+  const add = (attachment: AllureAttachment) => {
+    screenshots.set(attachment.source, attachment);
+  };
+
+  // Playwright's final screenshot can be test-level or an attachment step.
+  for (const attachment of getAllAttachments(result)) {
+    if (
+      attachment.type === 'image/png' &&
+      /^(screenshot|test-failed.*|FAILED_STEP_.*)$/i.test(attachment.name ?? '')
+    ) {
+      add(attachment);
+    }
+  }
+
+  function visit(step: AllureStep): void {
+    if (step.status === 'failed' || step.status === 'broken') {
+      const images = getAllAttachments(step)
+        .filter(attachment => attachment.type === 'image/png');
+      const lastImage = images[images.length - 1];
+      if (lastImage) add(lastImage);
+      return;
+    }
+    for (const child of step.steps ?? []) visit(child);
+  }
+  for (const step of result.steps ?? []) visit(step);
+
+  return [...screenshots.values()];
+}
+
+function addFailureDetails(
+  doc: PDFKit.PDFDocument,
+  result: AllureResult,
+  allureResultsDir: string,
+  screenshots: AllureAttachment[],
+): void {
+  doc.addPage();
+  doc.fontSize(16).fillColor('red').text('Test Failure Details');
+  doc.moveDown();
+
+  const errors = new Set<string>();
+  function addErrors(step: AllureStep): void {
+    for (const error of [step.statusDetails?.message, step.statusDetails?.trace]) {
+      if (error?.trim()) errors.add(error);
+    }
+    for (const child of step.steps ?? []) addErrors(child);
+  }
+  addErrors(result);
+
+  doc.fontSize(12).fillColor('black').text('Failure logs and error details');
+  doc.moveDown(0.5);
+  for (const error of errors) {
+    doc.fontSize(9).fillColor('black').text(
+      error.replace(/\u001b\[[0-9;]*m/g, ''),
+    );
+    doc.moveDown();
+  }
+
+  const seenLogs = new Set<string>();
+  for (const attachment of getAllAttachments(result)) {
+    if (attachment.type !== 'text/plain' || seenLogs.has(attachment.source)) {
+      continue;
+    }
+    seenLogs.add(attachment.source);
+    const logPath = path.join(allureResultsDir, attachment.source);
+    checkPage(doc, 60);
+    doc.fontSize(11).fillColor('black').text(attachment.name || 'Execution log');
+    if (!fs.existsSync(logPath)) {
+      console.warn(`[PDF] Log attachment not found: ${logPath}`);
+      doc.text('Log file unavailable.');
+    } else {
+      doc.fontSize(9).text(
+        fs.readFileSync(logPath, 'utf8').replace(/\u001b\[[0-9;]*m/g, ''),
+      );
+    }
+    doc.moveDown();
+  }
+  if (!errors.size && !seenLogs.size) {
+    doc.fontSize(11).text('No failure logs or error details were captured in Allure.');
+    doc.moveDown();
+  }
+
+  if (!screenshots.length) {
+    doc.fontSize(11).text('No failure screenshot was captured in Allure.');
+    doc.moveDown();
+  }
+  for (const screenshot of screenshots) {
+    addScreenshot(
+      doc,
+      screenshot,
+      `Failure screenshot: ${screenshot.name || 'Failed test'}`,
+      allureResultsDir,
+    );
+  }
+}
+
+function checkPage(
+  doc: PDFKit.PDFDocument,
+  requiredHeight: number,
+): void {
+  if (doc.y + requiredHeight > doc.page.height - doc.page.margins.bottom) {
+    doc.addPage();
+  }
+}
+
+interface RunDetails {
+  runId: string;
+  env: string;
+  url: string;
+  appVersion: string;
+  browser: string;
+  mapRows: Record<string, string>[];
+}
+
+/** Facts for the details header: run-info.json (written by global-setup) and the scenario map. */
+function loadRunDetails(allureResultsDir: string): RunDetails {
+  const runRoot = path.dirname(path.resolve(allureResultsDir));
+  let info: Record<string, unknown> = {};
+  try {
+    info = JSON.parse(fs.readFileSync(path.join(runRoot, 'run-info.json'), 'utf8'));
+  } catch {
+    // No run-info.json: the header shows what is known.
+  }
+  let mapRows: Record<string, string>[] = [];
+  try {
+    const { readCsvObjects } = require(path.join(harnessRoot(), 'qa', 'scripts', 'lib', 'csv.cjs')) as {
+      readCsvObjects: (file: string) => { rows: Record<string, string>[] };
+    };
+    mapRows = readCsvObjects(path.join(harnessRoot(), 'qa', 'scenarios', 'scenario-map.csv')).rows;
+  } catch {
+    // No scenario map: no scenario or roles lines.
+  }
+  const version =
+    [info.appVersion ? `Version ${info.appVersion}` : '', info.changeRef ? String(info.changeRef) : '']
+      .filter(Boolean)
+      .join(' - ') || (info.appFooter ? String(info.appFooter) : 'not recorded');
+  return {
+    runId: String(info.runId ?? path.basename(runRoot)),
+    env: String(info.env ?? 'qa'),
+    url: info.baseURL ? String(info.baseURL) : '',
+    appVersion: version,
+    browser: String(info.browser ?? 'Chromium'),
+    mapRows,
+  };
+}
+
+/** Label/value lines for the details header (plain characters only: the built-in PDF font is WinAnsi). */
+function detailLines(details: RunDetails, testName: string): [string, string][] {
+  const tcId = tcIdOf(testName);
+  const row = details.mapRows.find((r) => r.tc_id === tcId);
+  const lines: [string, string][] = [['TC ID', tcId || 'not set']];
+  if (row?.title && row?.scenario_key) {
+    const ref = `${row.source}:${row.tab ? `${row.tab}!` : ''}${row.sheet_row}`;
+    lines.push([`Scenario (sheet ${ref}${row.client_id ? `, ${row.client_id}` : ''})`, row.title.replace(/\s+/g, ' ').trim()]);
+  }
+  lines.push(['Environment', [details.env, details.url].filter(Boolean).join(' - ')]);
+  lines.push(['App version', details.appVersion]);
+  if (row?.roles) lines.push(['Roles', row.roles.split('>').join(' > ')]);
+  lines.push(['Browser', details.browser]);
+  lines.push(['Run', details.runId]);
+  return lines;
+}

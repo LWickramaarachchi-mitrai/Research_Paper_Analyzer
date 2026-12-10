@@ -1,0 +1,233 @@
+import fs from 'fs';
+import path from 'path';
+import ExcelJS from 'exceljs';
+
+interface AllureResult {
+  name: string;
+  status: string;
+  start?: number;
+  stop?: number;
+  steps?: AllureStep[];
+  statusDetails?: {
+    message?: string;
+    trace?: string;
+  };
+}
+
+interface AllureStep {
+  name: string;
+  status?: string;
+  start?: number;
+  stop?: number;
+  steps?: AllureStep[];
+}
+
+export async function generateExcelReport(
+  allureResultsDir: string,
+  outputDir: string,
+): Promise<void> {
+  console.log('[Excel] Started');
+  fs.mkdirSync(outputDir, { recursive: true });
+  const caseOutputDir = path.join(outputDir, 'test-cases');
+  fs.mkdirSync(caseOutputDir, { recursive: true });
+
+  if (!fs.existsSync(allureResultsDir)) {
+    console.log(`[Excel] Allure results folder not found: ${allureResultsDir}`);
+    return;
+  }
+
+  const resultFiles = fs
+    .readdirSync(allureResultsDir)
+    .filter(file => file.endsWith('-result.json'));
+
+      console.log('=================================');
+      console.log('ALLURE RESULT FILES');
+      console.log('=================================');
+ 
+      resultFiles.forEach(file => {
+        console.log(file); });
+ 
+      console.log('TOTAL RESULTS:', resultFiles.length);
+
+  if (!resultFiles.length) {
+    console.log('[Excel] No result files found.');
+    return;
+  }
+  console.log(`[Excel] Found ${resultFiles.length} result files.`);
+  console.log('[Excel] Processing result files...');
+
+  const results: AllureResult[] = [];
+
+  for (const file of resultFiles) {
+
+    const resultPath = path.join(
+      allureResultsDir,
+      file,
+    );
+
+    const result: AllureResult = JSON.parse(
+      fs.readFileSync(resultPath, 'utf8'),
+    );
+
+    results.push(result);
+  }
+
+  const usedNames = new Set<string>();
+  for (const result of results) {
+    const baseName = safeFileName(result.name || 'Test Case');
+    let fileName = baseName;
+    let suffix = 2;
+    while (usedNames.has(fileName.toLowerCase())) {
+      fileName = `${baseName}_${suffix++}`;
+    }
+    usedNames.add(fileName.toLowerCase());
+
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('Test Result');
+    worksheet.columns = [
+      { header: 'Field', key: 'field', width: 28 },
+      { header: 'Result', key: 'result', width: 100 },
+    ];
+    worksheet.addRows([
+      { field: 'Test Case', result: result.name },
+      { field: 'Status', result: formatStatus(result.status) },
+      { field: 'Started', result: result.start ? new Date(result.start).toISOString() : '' },
+      { field: 'Duration (seconds)', result: result.start && result.stop ? ((result.stop - result.start) / 1000).toFixed(2) : '' },
+      { field: 'Failure Message', result: result.statusDetails?.message || '' },
+    ]);
+
+    worksheet.addRow([]);
+    worksheet.addRow({ field: 'Test Step', result: 'Status' });
+    appendSteps(worksheet, result.steps || []);
+    worksheet.getRow(1).font = { bold: true };
+    worksheet.getColumn(1).font = { bold: true };
+
+    await workbook.xlsx.writeFile(path.join(caseOutputDir, `${fileName}.xlsx`));
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  const worksheet = workbook.addWorksheet('Execution Summary');
+  worksheet.columns = [
+    { header: 'Test Scenario', key: 'scenario', width: 100 },
+    { header: 'Status', key: 'status', width: 20 },
+  ];
+
+  // Sort by TC number
+  results.sort((a, b) => {
+
+    const tcA = Number(
+      a.name.match(/TC_\w+_(\d+)/)?.[1] ?? 9999,
+    );
+
+    const tcB = Number(
+      b.name.match(/TC_\w+_(\d+)/)?.[1] ?? 9999,
+    );
+
+    return tcA - tcB;
+
+  });
+
+  for (const result of results) {
+
+    const status = formatStatus(result.status);
+
+    const row = worksheet.addRow({
+      scenario: result.name,
+      status,
+    });
+
+    row.getCell(2).fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: {
+        argb:
+          status === 'Passed'
+            ? 'C6EFCE'
+            : 'FFC7CE',
+      },
+    };
+
+    row.getCell(2).font = {
+      bold: true,
+      color: {
+        argb:
+          status === 'Passed'
+            ? '006100'
+            : '9C0006',
+      },
+    };
+  }
+
+  // Summary Section
+const passedCount = results.filter(
+  r => r.status === 'passed'
+).length;
+
+const failedCount = results.filter(
+  r => r.status === 'failed' || r.status === 'broken'
+).length;
+const skippedCount = results.filter(r => r.status === 'skipped').length;
+
+worksheet.addRow([]);
+
+worksheet.addRow({
+  scenario: 'Passed Count',
+  status: passedCount,
+});
+
+worksheet.addRow({
+  scenario: 'Failed Count',
+  status: failedCount,
+});
+
+worksheet.addRow({
+  scenario: 'Skipped Count',
+  status: skippedCount,
+});
+
+worksheet.addRow({
+  scenario: 'Total Executed',
+  status: results.length,
+});
+
+  worksheet.getRow(1).font = {
+    bold: true,
+  };
+
+  worksheet.getColumn(2).alignment = {
+    horizontal: 'center',
+  };
+
+  const excelPath = path.join(outputDir, 'ExecutionSummary.xlsx');
+  await workbook.xlsx.writeFile(excelPath);
+  console.log(`[Excel] Generated per-test workbooks in ${caseOutputDir}`);
+  console.log(`[Excel] Generated summary: ${excelPath}`);
+}
+
+function appendSteps(
+  worksheet: ExcelJS.Worksheet,
+  steps: AllureStep[],
+  depth = 0,
+): void {
+  for (const step of steps) {
+    worksheet.addRow({
+      field: `${'  '.repeat(depth)}${step.name}`,
+      result: step.status ? formatStatus(step.status) : '',
+    });
+    if (step.steps?.length) {
+      appendSteps(worksheet, step.steps, depth + 1);
+    }
+  }
+}
+
+function formatStatus(status: string): string {
+  return status ? status[0].toUpperCase() + status.slice(1) : 'Unknown';
+}
+
+function safeFileName(name: string): string {
+  return name
+    .replace(/[<>:"/\\|?*]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .replace(/\s+/g, '_')
+    .slice(0, 150) || 'Test_Case';
+}

@@ -1,0 +1,38 @@
+{
+  "root": "C:/Users/lwickramaarachchi/Documents/GitHub/Research_Paper_Analyzer",
+  "scannedAt": "2026-12-10T06:17:59.784Z",
+  "notes": [],
+  "package": null,
+  "playwrightInstalled": "",
+  "otherFrameworks": [],
+  "tsconfig": false,
+  "playwrightConfig": null,
+  "specs": {
+    "playwright": 0,
+    "other": 0,
+    "sample": []
+  },
+  "testDirCandidates": [],
+  "specGlob": "**/*.spec.ts",
+  "tests": 0,
+  "titleSample": [],
+  "tcIdShapes": [],
+  "titleFormat": "{tags} @{id} - {name}",
+  "tags": [],
+  "pageObjectDirs": [],
+  "dataDirs": [],
+  "loginHelpers": [],
+  "rolesInTests": [],
+  "loginFiles": [],
+  "urlCandidates": [],
+  "ciWorkflows": [],
+  "teamTestScripts": [],
+  "gitRoot": "C:/Users/lwickramaarachchi/Documents/GitHub/Research_Paper_Analyzer",
+  "proposal": {
+    "kind": "new",
+    "testDir": "tests",
+    "tcIdRegex": "TC_[A-Z0-9_]+",
+    "titleFormat": "{tags} @{id} - {name}",
+    "loginStyle": "form"
+  }
+}

@@ -1,0 +1,51 @@
+/**
+ * Login adapter: the one way tests and the agents' seeds log in. Written by qa-setup; don't edit by hand.
+ * Style "form": it fills the app's login form, inside a "Log in as <role>" step, so the evidence masker
+ * always finds the typed values. The logins live in {{qa:credentialsPath}} (git ignores it).
+ * The locators come from the live login page; qa-setup checked them with one login per role.
+ */
+import fs from 'fs'
+import path from 'path'
+import { test, expect, type Page } from '@playwright/test'
+import { harnessRoot } from './harness'
+
+export const ROLES = [{{qa:roleList}}] as const
+export type Role = (typeof ROLES)[number]
+
+interface Login {
+  username: string
+  password: string
+}
+
+function logins(): Record<string, Login> {
+  const file = path.join(harnessRoot(), '{{qa:credentialsPath}}')
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    throw new Error(`No test logins: ${file} is missing or not valid JSON. Ask the qa-setup agent to add them.`)
+  }
+}
+
+export async function loginAs(page: Page, role: Role): Promise<void> {
+  const login = logins()[role]
+  if (!login) throw new Error(`No login for the role "${role}" in {{qa:credentialsPath}}.`)
+  await test.step(`Log in as ${role}`, async () => {
+    await page.goto('{{qa:loginPath}}')
+    await {{qa:userLocator}}.fill(login.username)
+    await {{qa:passwordLocator}}.fill(login.password)
+    await {{qa:submitLocator}}.click()
+    await expect({{qa:passwordLocator}}).toBeHidden({ timeout: 30_000 })
+  })
+}
+
+/** Every login value, so reports and logs can mask them. */
+export function allSecrets(): string[] {
+  try {
+    // Passwords always; a username only when it looks unique, so plain words stay readable.
+    return Object.values(logins())
+      .flatMap((l) => [l.password, /[@\d]|[^A-Za-z0-9_ -]/.test(String(l.username)) ? l.username : ''])
+      .filter((v) => typeof v === 'string' && v.length >= 4)
+  } catch {
+    return []
+  }
+}

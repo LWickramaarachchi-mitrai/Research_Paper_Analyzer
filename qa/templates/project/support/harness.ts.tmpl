@@ -1,0 +1,43 @@
+/**
+ * Harness settings for the test-side code (reports, login, setup). Written by qa-setup; don't edit.
+ * The Playwright config sets QA_HARNESS_ROOT to the folder that holds qa/.
+ */
+import fs from 'fs'
+import path from 'path'
+
+export const harnessRoot = (): string => process.env.QA_HARNESS_ROOT || process.cwd()
+
+function readJson<T>(file: string, fallback: T): T {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) as T
+  } catch {
+    return fallback
+  }
+}
+
+export interface ProjectSettings {
+  app?: { name?: string; startPath?: string; evidenceTitle?: string; version?: { locator?: string; regex?: string } }
+  tcId?: { regex?: string }
+  records?: { name: string; regex: string }[]
+  playwright?: { channel?: string }
+}
+export interface QaSettings {
+  baseUrl?: string
+  allowedHosts?: string[]
+}
+
+export const projectSettings = (): ProjectSettings => readJson(path.join(harnessRoot(), 'qa', 'config', 'project.json'), {})
+export const qaSettings = (): QaSettings => readJson(path.join(harnessRoot(), 'qa', 'config', 'qa.json'), {})
+
+/** The QA address: QA_BASE_URL, then qa.json baseUrl, then the first allowed host. */
+export function qaBaseUrl(): string {
+  const qa = qaSettings()
+  return process.env.QA_BASE_URL || qa.baseUrl || (qa.allowedHosts && qa.allowedHosts[0] ? `http://${qa.allowedHosts[0]}` : '')
+}
+
+/** The TC ID in a test title, by the project's pattern ('' when none). */
+export function tcIdOf(title: string): string {
+  const source = projectSettings().tcId?.regex || 'TC_[A-Z0-9_]+'
+  const m = String(title).match(new RegExp(`(?:^|[\\s(\\[{|:,;])@?(${source})(?=$|[\\s)\\]}|:,;.]|\\s*[-–—])`))
+  return m ? m[1] : ''
+}

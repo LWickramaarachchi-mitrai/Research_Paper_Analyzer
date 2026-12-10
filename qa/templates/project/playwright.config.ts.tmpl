@@ -1,0 +1,66 @@
+/**
+ * Playwright config for this project, with the QA harness rules built in. Written by qa-setup.
+ * Change it through qa-setup (update mode), so the harness rules stay in place:
+ * - outside CI, a run stops if it uses more than 1 worker or a host that is not in qa/config/qa.json;
+ * - one project, "{{qa:project}}", which qa:run, qa:full and the agents use;
+ * - login seeds ({{qa:seedsDir}}/<role>.seed.ts) are tests only for the agents' browser server (QA_MCP=1);
+ * - tests tagged @security run only with QA_ALLOW_SECURITY=1;
+ * - the harness global setup and teardown write run-info.json, mask login values and build the PDF and Excel evidence.
+ */
+import fs from 'fs'
+import path from 'path'
+import { defineConfig } from '@playwright/test'
+
+process.env.QA_HARNESS_ROOT ||= __dirname
+if (!process.env.REPORTS_DIR) process.env.REPORTS_DIR = `{{qa:evidence}}/local-${new Date().toISOString().replace(/[:.]/g, '-')}`
+const reports = path.resolve(__dirname, process.env.REPORTS_DIR)
+
+const settings: { allowedHosts?: string[]; baseUrl?: string } = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(__dirname, 'qa', 'config', 'qa.json'), 'utf8'))
+  } catch {
+    return {}
+  }
+})()
+const allowedHosts = Array.isArray(settings.allowedHosts) ? settings.allowedHosts : []
+const baseURL = process.env.QA_BASE_URL || settings.baseUrl || (allowedHosts[0] ? `http://${allowedHosts[0]}` : '')
+const workers = process.env.WORKERS ? parseInt(process.env.WORKERS) : 1
+
+if (!process.env.CI) {
+  if (workers !== 1) throw new Error('QA harness: run with 1 worker. The QA accounts and data are shared.')
+  const host = (() => {
+    try {
+      return new URL(baseURL).hostname
+    } catch {
+      return ''
+    }
+  })()
+  if (!allowedHosts.includes(host)) throw new Error(`QA harness: "${baseURL}" is not an allowed QA host (see qa/config/qa.json -> allowedHosts).`)
+}
+
+const globalTimeoutMinutes = Number(process.env.PW_GLOBAL_TIMEOUT_MIN || 0)
+const channelSetting: string = '{{qa:channel}}'
+const channel = channelSetting || undefined
+
+export default defineConfig({
+  testDir: './{{qa:testDir}}',
+  // Seeds are named <role>.seed.ts, so normal runs never pick them up; the agents' server adds them.
+  testMatch: process.env.QA_MCP === '1' ? ['{{qa:specGlob}}', '**/*.seed.ts'] : '{{qa:specGlob}}',
+  outputDir: path.join(reports, 'test-results'),
+  globalTimeout: globalTimeoutMinutes > 0 ? globalTimeoutMinutes * 60_000 : 0,
+  grepInvert: process.env.QA_ALLOW_SECURITY === '1' ? undefined : /@security/,
+  globalSetup: require.resolve('./{{qa:support}}/global-setup'),
+  globalTeardown: require.resolve('./{{qa:support}}/global-teardown'),
+  workers,
+  fullyParallel: false,
+  retries: 0,
+  reporter: [['list'], ['allure-playwright', { resultsDir: path.join(reports, 'allure-results') }]],
+  use: {
+    baseURL,
+    headless: process.env.HEADLESS === 'true',
+    screenshot: 'only-on-failure',
+    trace: 'retain-on-failure',
+    video: 'off',
+  },
+  projects: [{ name: '{{qa:project}}', use: { browserName: 'chromium', channel } }],
+})

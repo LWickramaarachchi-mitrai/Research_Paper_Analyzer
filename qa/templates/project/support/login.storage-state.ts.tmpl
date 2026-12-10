@@ -1,0 +1,37 @@
+/**
+ * Login adapter: the one way tests and the agents' seeds log in. Written by qa-setup; don't edit by hand.
+ * Style "storage-state", for apps with MFA or single sign-on: a person logs in once per role
+ * (npm run qa:setup -- record-login --role <role>), and the saved session in qa/secrets/<role>.storage.json
+ * (git ignores it) is loaded here. When a saved session expires, record it again.
+ */
+import fs from 'fs'
+import path from 'path'
+import { test, type Page } from '@playwright/test'
+import { harnessRoot } from './harness'
+
+export const ROLES = [{{qa:roleList}}] as const
+export type Role = (typeof ROLES)[number]
+
+interface StorageState {
+  cookies: Parameters<import('@playwright/test').BrowserContext['addCookies']>[0]
+  origins: { origin: string; localStorage: { name: string; value: string }[] }[]
+}
+
+export async function loginAs(page: Page, role: Role): Promise<void> {
+  const file = path.join(harnessRoot(), 'qa', 'secrets', `${role}.storage.json`)
+  if (!fs.existsSync(file)) throw new Error(`No saved login for "${role}". A person records it once: npm run qa:setup -- record-login --role ${role}`)
+  const state: StorageState = JSON.parse(fs.readFileSync(file, 'utf8'))
+  await test.step(`Log in as ${role}`, async () => {
+    await page.context().addCookies(state.cookies)
+    await page.addInitScript((origins) => {
+      const here = origins.find((o) => o.origin === window.location.origin)
+      if (here) for (const item of here.localStorage) window.localStorage.setItem(item.name, item.value)
+    }, state.origins)
+    await page.goto('{{qa:startPath}}')
+  })
+}
+
+/** A saved session holds no typed values; there is nothing to mask. */
+export function allSecrets(): string[] {
+  return []
+}

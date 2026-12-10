@@ -1,0 +1,49 @@
+import { Page, TestInfo } from '@playwright/test'
+import { attachment } from 'allure-js-commons'
+import fs from 'fs'
+import path from 'path'
+import { getReportPaths } from './reporting/reportPaths'
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+export interface StepScreenshotState {
+  captured: boolean
+}
+
+const activeStepScreenshotState = new AsyncLocalStorage<StepScreenshotState>()
+
+export function runWithStepScreenshotState<T>(
+  action: (state: StepScreenshotState) => Promise<T>,
+): Promise<T> {
+  const state = { captured: false }
+  return activeStepScreenshotState.run(state, () => action(state))
+}
+
+export async function captureStep(
+  page: Page,
+  testInfo: TestInfo,
+  stepName: string,
+) {
+  const testCaseName = testInfo.title.replace(/[<>:"/\\|?*]/g, '_')
+
+  const folderPath = path.join(
+    getReportPaths().testResults,
+    'screenshots',
+    testCaseName,
+  )
+  const safeStepName = stepName
+    .replace(/[<>:"/\\|?*]/g, '_')
+    .replace(/\s+/g, '_')
+
+  fs.mkdirSync(folderPath, { recursive: true })
+
+  const screenshot = await page.screenshot({
+    path: path.join(folderPath, `${safeStepName}.png`),
+    fullPage: true,
+  })
+
+  await attachment(stepName, screenshot, 'image/png')
+  const activeStep = activeStepScreenshotState.getStore()
+  if (activeStep) {
+    activeStep.captured = true
+  }
+}

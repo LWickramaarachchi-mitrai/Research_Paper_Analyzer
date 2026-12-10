@@ -1,0 +1,24 @@
+import path from 'path';
+
+export interface ReportPaths {
+  root: string;
+  allure: string;
+  excel: string;
+  html: string;
+  pdf: string;
+  testResults: string;
+}
+
+export function getReportPaths(): ReportPaths {
+  const base = process.env.QA_HARNESS_ROOT || process.cwd();
+  const root = path.resolve(base, process.env.REPORTS_DIR || 'run-artifacts/local');
+
+  return {
+    root,
+    allure: path.join(root, 'allure-results'),
+    excel: path.join(root, 'excel-reports'),
+    html: path.join(root, 'playwright-report'),
+    pdf: path.join(root, 'pdf-reports'),
+    testResults: path.join(root, 'test-results'),
+  };
+}

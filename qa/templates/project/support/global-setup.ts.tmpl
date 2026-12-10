@@ -1,0 +1,83 @@
+import fs from 'fs';
+import path from 'path';
+import { chromium, type FullConfig } from '@playwright/test';
+import { getReportPaths } from './reporting/reportPaths';
+import { projectSettings } from './harness';
+
+/** How long reading the app version may take before the run goes on without it. */
+const APP_VERSION_TIMEOUT_MS = 15_000;
+
+export default async function globalSetup(config: FullConfig) {
+  const reportPaths = getReportPaths();
+  fs.mkdirSync(reportPaths.allure, { recursive: true });
+  console.log(`Run reports will be written to ${reportPaths.root}`);
+
+  // Playwright MCP agent sessions are not evidence runs.
+  if (process.env.QA_MCP === '1') return;
+
+  // run-info.json: facts about this run for the PDF header and defect reports.
+  const baseURL = String(config.projects[0]?.use?.baseURL ?? '');
+  const info: Record<string, unknown> = {
+    runId: path.basename(reportPaths.root),
+    env: 'qa',
+    baseURL,
+    startedAt: new Date().toISOString(),
+    ci: Boolean(process.env.CI),
+  };
+  const version = projectSettings().app?.version || {};
+  if (process.env.QA_SKIP_APP_VERSION === '1' || !version.locator) {
+    info.appVersionError = version.locator ? 'skipped (QA_SKIP_APP_VERSION=1)' : 'not set up (app.version.locator is blank)';
+  } else {
+    try {
+      Object.assign(info, await withTimeout(readAppVersion(baseURL), APP_VERSION_TIMEOUT_MS));
+    } catch (error) {
+      // Best effort: never fail the run because the version could not be read.
+      info.appVersionError = String((error as Error).message).slice(0, 200);
+    }
+  }
+  try {
+    fs.writeFileSync(path.join(reportPaths.root, 'run-info.json'), `${JSON.stringify(info, null, 2)}\n`);
+  } catch (error) {
+    console.warn(`Could not write run-info.json: ${(error as Error).message}`);
+  }
+}
+
+/** Reads the app version from the page, with the locator and pattern in qa/config/project.json (app.version). */
+async function readAppVersion(baseURL: string): Promise<Record<string, unknown>> {
+  const settings = projectSettings();
+  const version = settings.app?.version || {};
+  const channel = settings.playwright?.channel || undefined;
+  const browser = await chromium.launch({
+    headless: true,
+    channel,
+    executablePath: channel ? undefined : process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
+  try {
+    const result: Record<string, unknown> = { browser: `${channel || 'Chromium'} ${browser.version()}` };
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    await page.goto(new URL(settings.app?.startPath || '/', baseURL).toString(), { waitUntil: 'domcontentloaded', timeout: 10_000 });
+    const text = (await page.locator(String(version.locator)).first().innerText({ timeout: 5_000 })).replace(/\s+/g, ' ').trim();
+    result.appFooter = text.slice(0, 200);
+    const m = version.regex ? text.match(new RegExp(version.regex)) : null;
+    result.appVersion = m ? m[1] || m[0] : text.slice(0, 60);
+    return result;
+  } finally {
+    await browser.close();
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}

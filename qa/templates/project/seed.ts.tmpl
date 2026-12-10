@@ -1,0 +1,13 @@
+/**
+ * Login seed for the agents (qa-planner, qa-generator, qa-healer). Written by qa-setup.
+ * It logs in as {{qa:role}} and stops, so an agent starts from a logged-in page.
+ * The file name ends in .seed.ts, so normal runs never pick it up; the agents' browser server (QA_MCP=1) includes it.
+ *
+ * Agents call it with: seedFile "{{qa:seedFile}}", project "{{qa:project}}".
+ */
+import { test } from '@playwright/test'
+import { loginAs } from '{{qa:loginImport}}'
+
+test('@seed {{qa:role}}: log in', async ({ page }) => {
+  await loginAs(page, '{{qa:role}}')
+})

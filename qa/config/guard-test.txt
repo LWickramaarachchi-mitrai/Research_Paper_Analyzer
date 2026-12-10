@@ -1,0 +1,2 @@
+Harmless test file for the guard. In enforce mode, the guard must block any agent from reading it.
+It holds no secret. See qa/README.md, "Check that the guard blocks".

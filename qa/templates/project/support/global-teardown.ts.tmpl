@@ -1,0 +1,59 @@
+import fs from 'fs';
+import { generatePdfReports } from './reporting/generatePdfFromAllure';
+import { generateExcelReport } from './reporting/generateExcelReport';
+import { getReportPaths } from './reporting/reportPaths';
+import { maskAllureSecrets } from './reporting/maskSecrets';
+import { allSecrets } from './login';
+
+export default async function globalTeardown() {
+  const reportPaths = getReportPaths();
+
+  // No results (for example a Playwright MCP agent run, where reporters are off): nothing to report.
+  const hasResults =
+    fs.existsSync(reportPaths.allure) &&
+    fs.readdirSync(reportPaths.allure).some((file) => file.endsWith('-result.json'));
+  if (!hasResults) {
+    console.log('No test results in this run; skipping PDF and Excel reports.');
+    return;
+  }
+
+  // Remove login values (usernames and passwords) from the results and text attachments before
+  // any report copies them. If any of those files could not be masked, build no reports at all:
+  // both could copy those values.
+  let masked = true;
+  try {
+    const result = maskAllureSecrets(reportPaths.allure, allSecrets());
+    console.log(`Masked ${result.masked} login value(s) in ${result.files} file(s).`);
+    if (result.failed.length) {
+      masked = false;
+      console.error(`Could not mask ${result.failed.length} file(s): ${result.failed.slice(0, 3).join(', ')}. No PDF or Excel reports for this run, because they could copy login values. Re-run the tests; if this repeats, look at the file(s) named here.`);
+    }
+  } catch (error) {
+    masked = false;
+    console.error(`Could not mask login values (${(error as Error).message}). No PDF or Excel reports for this run; re-run the tests.`);
+  }
+  if (!masked) return;
+
+  // Each report is built on its own, so one failing never stops the other or the run.
+  console.log('Generating PDF reports...');
+  try {
+    await generatePdfReports(
+      reportPaths.allure,
+      reportPaths.pdf,
+    );
+    console.log('PDF reports generated successfully');
+  } catch (error) {
+    console.error(`PDF reports failed: ${(error as Error).message}`);
+  }
+
+  console.log('Generating Excel reports...');
+  try {
+    await generateExcelReport(
+      reportPaths.allure,
+      reportPaths.excel,
+    );
+    console.log('Excel reports generated successfully');
+  } catch (error) {
+    console.error(`Excel reports failed: ${(error as Error).message}`);
+  }
+}

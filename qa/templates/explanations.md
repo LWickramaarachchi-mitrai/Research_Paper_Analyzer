@@ -1,0 +1,25 @@
+# Explanations for approval questions
+
+Use these words whenever an agent asks for a yes, so every agent says the same thing. The QA team is new to the harness, so each question says what the thing is, why it's needed, what happens on yes, and what happens on no.
+
+This file is part of the harness. Agents read it, but the guard stops them from changing it. A person may improve the wording. Keep the ids as they are.
+
+How to ask: put all the items in one short table (what it is, why it's needed, where, what happens on yes and on no), then ask one question, for example "Go ahead with these? Say yes for all, or name the ones you want." Keep each cell to one short sentence.
+
+| Id | What it is | Why it's needed | On yes | On no |
+|---|---|---|---|---|
+| setup-bootstrap | The first setup step: the harness settings, the login adapter, one login seed per role, the harness Playwright config and the agents' browser server. | Nothing can log in or run until these exist. | The files in the table are written, then each role logs in once as a check. | Nothing is written; setup stops here. |
+| qa-address | The QA address is the web address of the test copy of the app. Only this host (and the sign-in hosts listed) may be opened. | Tests and agents must never touch another copy of the app. | It goes into qa/config/qa.json, which only a person changes later. | Setup waits for the right address. |
+| login-style | How tests log in: through your team's own login helper, by filling the login form, or with a saved session (for apps with MFA or single sign-on). | Every test and agent session starts by logging in. | The login adapter is written in that style. | Say which style fits; nothing is written. |
+| test-logins | The username and password for each role, for test accounts only. | Tests and agents log in with them. | They are written to the file shown (git ignores it). | Tests can't log in as that role. |
+| team-file-change | A change to one of your team's own files, such as adding the qa:* commands to package.json. | The harness needs these entries to work. | Only the lines shown are added; the rest of the file stays as it is. | The file stays as it is; the harness part that needs it won't work. |
+| setup-full | The second setup step: the areas, the sheet layouts, the knowledge files and the project facts for the agents. | The import, the docs and the agents use them. | The files in the table are written. | The import and the docs can't place the rows yet. |
+| sheet-layout | A sheet layout says which column of the client's sheet holds what: the ID, the group, the title, the steps and the expected results. | The import reads the sheet with it, whatever its column order. | It is saved; every sheet with the same headers is read the same way. | That sheet is not imported. |
+| area | An area tells the harness where a sheet row belongs: its test folder, TC ID series, tags and roles. | Without one, the row gets no folder, no TC ID and no draft doc. | It is added to qa/knowledge/areas.csv, then the folders, map rows and draft docs are made. | Those rows stay unplaced, and nothing is made for them. |
+| link | Linking says which existing test covers a sheet row: linked (covers it), weak (exists but doesn't prove it) or missing. | Existing tests are kept and reused, and only missing ones are built. | The scenario map records the links; weak tests are listed for a later yes. | The rows stay unlinked; no test is built or changed. |
+| strengthen | Strengthening a weak test rewrites it in place, under the same TC ID, so it checks what the row needs. | A weak test passes without proving the row. | qa-generator updates that test; qa:check makes sure no check is removed. | The weak test stays as it is. |
+| approve-docs | A test-case doc lists a test's steps and expected results in plain words. | Test code is written only from approved docs. | qa-generator writes the test from it. | Say what to change; the planner updates the doc and asks again. |
+| run-all | Run all runs every test for the whole sheet, an area or a tag. | It gives all the evidence and the coverage in one go. | It runs for up to the time limit shown; the run itself uses no Copilot credits. | Nothing runs. |
+| heal | Healing means qa-healer finds why a test failed, then fixes the test or drafts a bug report. | A failed test gives no useful evidence until someone looks at it. | It uses Copilot credits, with at most 3 tries per test. | The failure stays as it is, for you to look at. |
+| automate-rows | Automating rows means qa-lead builds tests for rows that have none: docs first, then code, then a run. | Rows without a test have no evidence. | It drafts the docs and stops for your approval first; it uses Copilot credits. | Those rows stay without a test. |
+| knowledge | The app map, flows, roles and test data describe the app's screens, steps, who can do what, and safe test values. | The planner and generator read them before they write docs and tests. | The agents fill them from the live app; a QA engineer reviews them in git. | The agents know less about the app and ask you more questions. |

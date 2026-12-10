@@ -1,0 +1,67 @@
+/**
+ * Match app messages by their key words, not their exact wording.
+ *
+ * The app sometimes words the same message in a different way, for example
+ * "Case hold successfully." and "Case put on hold successfully".
+ * An exact-text check fails on the second one, although both mean the same.
+ *
+ * keyWords() turns a message into a pattern. The pattern needs every key word,
+ * as a whole word, in the same order, in any letter case. Other words may sit
+ * in between. Small filler words ("the", "on", "is" and so on) are left out.
+ *
+ * Keep the word that shows the outcome, such as "successfully", in the text.
+ * Then a message like "Case hold failed" still fails the check.
+ *
+ * Use exact text only where the test-case doc says the wording itself is required.
+ */
+
+/** A message to check: plain text (matched by key words) or a ready pattern. */
+export type MessageText = string | RegExp
+
+const FILLER_WORDS = new Set([
+  'a', 'an', 'the', 'is', 'are', 'was', 'were', 'be', 'been', 'has', 'have',
+  'to', 'of', 'on', 'in', 'at', 'for', 'and', 'or', 'with', 'your', 'this', 'that',
+])
+
+/** The readable text behind each key-word pattern, for step titles in the evidence. */
+const LABELS = new WeakMap<RegExp, string>()
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** The key words of a message, in order, lower case, without filler words. */
+export function messageKeyWords(text: string): string[] {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  const keyWordList = words.filter((word) => !FILLER_WORDS.has(word))
+  // A message made only of filler words keeps all its words.
+  return keyWordList.length > 0 ? keyWordList : words
+}
+
+/**
+ * A pattern that matches any wording with the same key words in the same order.
+ * Example: keyWords('Case hold successfully.') matches "Case put on hold successfully".
+ */
+export function keyWords(text: string): RegExp {
+  const words = messageKeyWords(text)
+  if (words.length === 0) {
+    throw new Error(`keyWords: the message "${text}" has no words to match`)
+  }
+  const body = words.map((word) => `\\b${escapeRegExp(word)}\\b`).join('[\\s\\S]*')
+  const pattern = new RegExp(body, 'i')
+  LABELS.set(pattern, `${text.trim()} (key words: ${words.join(', ')})`)
+  return pattern
+}
+
+/** Plain text becomes a key-word pattern. A pattern stays as it is. */
+export function asMessagePattern(message: MessageText): RegExp {
+  return typeof message === 'string' ? keyWords(message) : message
+}
+
+/** A short, readable name for a message, for step titles and error messages. */
+export function messageLabel(message: MessageText): string {
+  if (typeof message === 'string') {
+    return message
+  }
+  return LABELS.get(message) ?? message.source
+}

@@ -1,0 +1,93 @@
+/**
+ * The QA harness's own Playwright config, beside the team's {{qa:teamConfig}}. Written by qa-setup.
+ * The team's file stays as it is. This one takes the team's settings and adds the harness rules:
+ * - outside CI, a run stops if it uses more than 1 worker or a host that is not in qa/config/qa.json;
+ * - one project, "{{qa:project}}", which qa:run, qa:full and the agents use, built from the team's
+ *   browser project; the team's setup projects listed in qa/config/project.json are kept as dependencies;
+ * - login seeds ({{qa:seedsDir}}/<role>.seed.ts) are tests only for the agents' browser server (QA_MCP=1), so your own
+ *   test command never runs them; @security runs only with QA_ALLOW_SECURITY=1;
+ * - the team's global setup and teardown run first, then the harness's, which write run-info.json,
+ *   mask login values and build the PDF and Excel evidence (the team's own reporters are replaced here).
+ */
+import fs from 'fs'
+import path from 'path'
+import { defineConfig, type PlaywrightTestConfig, type Project } from '@playwright/test'
+import teamConfig from '{{qa:teamConfigImport}}'
+
+process.env.QA_HARNESS_ROOT ||= __dirname
+if (!process.env.REPORTS_DIR) process.env.REPORTS_DIR = `{{qa:evidence}}/local-${new Date().toISOString().replace(/[:.]/g, '-')}`
+const reports = path.resolve(__dirname, process.env.REPORTS_DIR)
+
+const base: PlaywrightTestConfig = (teamConfig || {}) as PlaywrightTestConfig
+const settings: { allowedHosts?: string[]; baseUrl?: string } = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(__dirname, 'qa', 'config', 'qa.json'), 'utf8'))
+  } catch {
+    return {}
+  }
+})()
+const allowedHosts = Array.isArray(settings.allowedHosts) ? settings.allowedHosts : []
+const baseURL = process.env.QA_BASE_URL || settings.baseUrl || (allowedHosts[0] ? `http://${allowedHosts[0]}` : '')
+const workers = process.env.WORKERS ? parseInt(process.env.WORKERS) : 1
+
+if (!process.env.CI) {
+  if (workers !== 1) throw new Error('QA harness: run with 1 worker. The QA accounts and data are shared.')
+  const host = (() => {
+    try {
+      return new URL(baseURL).hostname
+    } catch {
+      return ''
+    }
+  })()
+  if (!allowedHosts.includes(host)) throw new Error(`QA harness: "${baseURL}" is not an allowed QA host (see qa/config/qa.json -> allowedHosts).`)
+}
+
+/** A setting that may be one value or a list, as a list. */
+function asList<T>(value: T | T[] | undefined | null): T[] {
+  if (Array.isArray(value)) return value
+  return value === undefined || value === null ? [] : [value]
+}
+
+const keep = new Set<string>({{qa:keepTeamProjects}})
+const teamProjects = asList(base.projects) as Project[]
+const kept = teamProjects.filter((p) => keep.has(String(p.name)))
+const browserProject = teamProjects.find((p) => !keep.has(String(p.name)) && /chrom|chrome|edge/i.test(`${p.name} ${JSON.stringify(p.use || {})}`)) ||
+  teamProjects.find((p) => !keep.has(String(p.name))) || {}
+const { dependencies: _d, teardown: _t, name: _n, ...project } = browserProject as Project
+const globalTimeoutMinutes = Number(process.env.PW_GLOBAL_TIMEOUT_MIN || 0)
+const channelSetting: string = '{{qa:channel}}'
+const channel = channelSetting || undefined
+
+export default defineConfig({
+  ...base,
+  testDir: path.resolve(__dirname, '{{qa:testDir}}'),
+  outputDir: path.join(reports, 'test-results'),
+  globalTimeout: globalTimeoutMinutes > 0 ? globalTimeoutMinutes * 60_000 : base.globalTimeout || 0,
+  grepInvert: process.env.QA_ALLOW_SECURITY === '1' ? undefined : /@security/,
+  globalSetup: [...asList(base.globalSetup), require.resolve('./{{qa:support}}/global-setup')],
+  globalTeardown: [...asList(base.globalTeardown), require.resolve('./{{qa:support}}/global-teardown')],
+  workers,
+  fullyParallel: false,
+  retries: 0,
+  reporter: [['list'], ['allure-playwright', { resultsDir: path.join(reports, 'allure-results') }]],
+  use: { ...base.use, baseURL },
+  projects: [
+    ...kept,
+    {
+      ...project,
+      name: '{{qa:project}}',
+      testDir: path.resolve(__dirname, '{{qa:testDir}}'),
+      // Seeds are named <role>.seed.ts, so the team's own runs never pick them up; the agents' server adds them.
+      testMatch: [...asList((project as Project).testMatch || base.testMatch || '{{qa:specGlob}}'), ...(process.env.QA_MCP === '1' ? ['**/*.seed.ts'] : [])],
+      dependencies: kept.map((p) => String(p.name)),
+      use: {
+        ...base.use,
+        ...(project as Project).use,
+        baseURL,
+        ...(channel ? { channel } : {}),
+        headless: process.env.HEADLESS === 'true',
+        trace: 'retain-on-failure',
+      },
+    },
+  ],
+})

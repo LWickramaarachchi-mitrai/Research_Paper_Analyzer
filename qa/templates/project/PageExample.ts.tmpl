@@ -1,0 +1,29 @@
+/**
+ * Example page object. qa-generator copies this shape for a new screen:
+ * <page objects folder>/Page<Screen>.ts
+ *
+ * Locators: role, label, placeholder or text first (use browser_generate_locator). No XPath.
+ * Waits: web-first checks such as toBeVisible. No waitForTimeout.
+ */
+import { expect, type Locator, type Page } from '@playwright/test'
+
+export class PageExample {
+  readonly page: Page
+  readonly heading: Locator
+  readonly saveButton: Locator
+
+  constructor(page: Page) {
+    this.page = page
+    this.heading = page.getByRole('heading', { name: 'Example' })
+    this.saveButton = page.getByRole('button', { name: 'Save' })
+  }
+
+  async open() {
+    await this.page.goto('/example')
+    await expect(this.heading).toBeVisible()
+  }
+
+  async save() {
+    await this.saveButton.click()
+  }
+}
